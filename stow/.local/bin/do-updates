@@ -5,7 +5,7 @@ set -euo pipefail
 sudo apt update
 sudo apt full-upgrade --auto-remove
 
-if command -v flatpak 2>/dev/null; then
+if command -v flatpak &>/dev/null; then
     sudo flatpak update --system -y
     flatpak update --user -y
 fi
