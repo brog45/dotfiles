@@ -1,0 +1,3 @@
+https://download.kiwix.org/zim/wiktionary/wiktionary_en_all_maxi_2024-05.zim
+https://download.kiwix.org/zim/wikiversity/wikiversity_en_all_maxi_2021-03.zim
+https://download.kiwix.org/zim/wikibooks/wikibooks_en_all_maxi_2021-03.zim

@@ -1,0 +1,11 @@
+version: '3'
+services:
+ kiwix-serve:
+   image: ghcr.io/kiwix/kiwix-serve:3.7.0
+   container_name: kiwix
+   volumes:
+     - ./data:/data
+   ports:
+     - '8080:8080'
+   command:
+     "*.zim"   # to include all .zim-files in the mounted directory.
