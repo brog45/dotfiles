@@ -2,7 +2,9 @@
 
 Status: implemented (`backup-host`, `lib/backup` and the setup steps below),
 tested (`tests/backup-test`, `tests/syncthing-restore-test`), and used for
-the move: the jeeves VM was set up and restored on 2026-11-24.
+the move: the jeeves VM was set up and restored on 2026-11-24. The `kiwix`
+item, for the Kiwix server, was added after the move, and is described here
+alongside the others.
 
 jeeves's hardware becomes a Proxmox host named moxie. jeeves itself becomes a
 Debian trixie VM on moxie, rebuilt by this repo's `setup` and restored from
@@ -56,7 +58,8 @@ Syncthing device, same mail.
 9. Check from another machine that jeeves is back as itself:
    - `ssh jeeves` connects with no warning of a changed host key (the
      fingerprints are in `docs/moxie.md`).
-   - `tailscale status` lists `jeeves` and `immich`, with no `jeeves-1`.
+   - `tailscale status` lists `jeeves`, `immich` and `kiwix`, with no
+     `jeeves-1`.
    - Syncthing on larry or felixblue shows jeeves connected, and jeeves's
      folders fill without anything being deleted elsewhere.
 10. By hand, once Syncthing has fetched `~/Pictures`: `./setup immich`, which
@@ -77,6 +80,7 @@ listed in `hosts/jeeves/backup.txt` and defined in `lib/backup`.
 | `tailscale` | `/var/lib/tailscale` (the jeeves node and its `tailscale serve` config) | `tailscale` | tailscaled is not logged in |
 | `syncthing` | `cert.pem`, `key.pem`, `https-cert.pem`, `https-key.pem`, `config.xml` from `~/.local/state/syncthing`, and each folder path in your home directory that is a link (`~/nem3f-qabxg`, which is `~/Music`) | `syncthing` | there is no Syncthing config yet |
 | `immich` | `/srv/immich` (uploads, database, `.env`, the immich node's Tailscale login, `image-digests.txt`) | `immich` | `/srv/immich` has no database yet |
+| `kiwix` | `/srv/kiwix` (`.env`, the kiwix node's Tailscale login, `image-digests.txt`), without the `.zim` files in `data/`, which are copied as they are to `kiwix-zim/` | `kiwix`, which copies the `.zim` files back too | `/srv/kiwix` has no `.env` yet |
 | `maildir` | `~/Maildir`, and ssh-fetch-mail's staging directory `~/.local/state/ssh-fetch-mail` | new `restore-home` step | `~/Maildir` is missing or empty |
 | `src` | the whole of `~/src` | `restore-home` | `~/src` is missing or empty |
 | `config` | `~/.config` (1.4 GB, nearly all of it VS Code's leftovers in `Code/`) | new `restore-config` | file by file: each one only if it does not exist yet |
@@ -91,7 +95,7 @@ Not backed up, on purpose:
   machine, so jeeves pulls them back. Its index database is not restored
   either (see Safety).
 - **What setup rebuilds anyway:** packages, flatpaks, dotfiles, Docker images
-  other than Immich's.
+  other than Immich's and Kiwix's.
 
 `~/Maildir` is backed up because it costs nothing (42 MB): ssh-fetch-mail
 deletes each message from the remote host once it is delivered, so jeeves
@@ -150,15 +154,22 @@ restoring steps source, so the two cannot drift apart.
   again unless `--final`. Just before archiving, it writes the digests of
   the running images to `/srv/immich/image-digests.txt`, so they are in the
   archive, always matching its data, and are restored to where the
-  `immich` step looks for them.
+  `immich` step looks for them. It does the same for Kiwix and
+  `/srv/kiwix`.
+- Leaves Kiwix's `.zim` files out of its archive, and copies them as they
+  are to `kiwix-zim/`, unencrypted, skipping the ones whose copy matches in
+  size and modification time, and deleting the copies of files gone from
+  `/srv/kiwix/data` (unless it has none at all). The `.zim` files are
+  compressed already, hold nothing secret, and are about 20 GB.
 - Checks each new archive by decrypting and listing it, which asks for the
   passphrase once (`--no-verify` skips that).
 - `--final` also stops the ssh-fetch-mail timers before archiving
   `~/Maildir`, so that no mail is delivered to the old jeeves after it is
   archived, and waits for a fetch already running to finish rather than
   stop it midway. Undelivered mail waits on the remote hosts. It leaves
-  Immich and the timers stopped, and says to power off.
-- Otherwise Immich is started again as soon as its archive is written.
+  Immich, Kiwix and the timers stopped, and says to power off.
+- Otherwise Immich and Kiwix are each started again as soon as their
+  archive is written.
 
 The archives come to about 57 GB before compression (`~/src` 25 GB,
 `/srv/immich` 29 GB, `~/.config` 1.4 GB); the
@@ -176,8 +187,8 @@ restores nothing. `DOTFILES_NO_RESTORE=1` turns restoring off.
 
 If an archive is missing because the drive is not mounted, the steps whose
 item gives the machine its identity (`ssh`, `tailscale`, `syncthing`,
-`immich`) stop and say to mount it, rather than make a new SSH key, Tailscale
-node, Syncthing device or empty Immich. The others (`ssh-host-keys`,
+`immich`, `kiwix`) stop and say to mount it, rather than make a new SSH key,
+Tailscale node, Syncthing device, empty Immich or new kiwix node. The others (`ssh-host-keys`,
 `config`, `maildir`, `src`, `claude`) warn and go on, and a later run with the
 drive restores them.
 
@@ -191,6 +202,8 @@ Changes, in setup order:
   the recorded image digests and tags them as the compose file's tags
   (`immich-server:v3` and so on), so compose starts the versions the
   database was last used with instead of pulling newer ones.
+- **`kiwix`,** right after `immich`: the same for `/srv/kiwix`, and copies
+  the `.zim` files back from `kiwix-zim/`.
 - **`ssh-key`:** restores `~/.ssh` before deciding whether to create a key.
 - **New `ssh-host-keys`,** next to `ssh-key`: restores the host keys and
   restarts sshd.

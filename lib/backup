@@ -10,7 +10,8 @@
 # defines each. Each item is one archive, /mnt/backups/<host>/<item>.tar.zst.age:
 # a tar archive, compressed with zstd, encrypted with age to the public key in
 # recipient.txt next to it. The private key is identity.age there, encrypted
-# with a passphrase.
+# with a passphrase. The exception is Kiwix's .zim files: the kiwix archive
+# leaves them out, and backup-host copies them as they are to kiwix-zim/ there.
 #
 # A step restores an item at most once on a machine, and only when what it
 # sets up is not set up yet. ~/.local/state/dotfiles/restored/<item> records
@@ -18,8 +19,8 @@
 # nothing to restore. When a host lists an item but its archive is missing
 # because the backup drive is, a step stops rather than give the machine a new
 # identity (a new SSH key, Tailscale node or Syncthing device, an empty
-# Immich); for the other items it warns and goes on. DOTFILES_NO_RESTORE=1
-# turns restoring off.
+# Immich, a new kiwix machine); for the other items it warns and goes on.
+# DOTFILES_NO_RESTORE=1 turns restoring off.
 #
 # For tests: BACKUP_DIR replaces /mnt/backups, BACKUP_SYSROOT goes before the
 # system paths (/etc, /var, /srv), BACKUP_REPO_DIR replaces this repo for the
@@ -57,13 +58,15 @@ backup_cleanup() {
 trap backup_cleanup EXIT
 
 # Set, for the item NAME: item_paths, glob patterns relative to item_base,
-# which backup-host expands there; item_root, yes if reading and writing them
-# needs root; and item_required, yes if a step must stop rather than set it up
-# afresh when its archive is missing.
+# which backup-host expands there; item_excludes, tar patterns for files under
+# them to leave out; item_root, yes if reading and writing them needs root;
+# and item_required, yes if a step must stop rather than set it up afresh when
+# its archive is missing.
 #   item_spec NAME
 # shellcheck disable=SC2034  # the item_ variables are for the callers
 item_spec() {
     item_base=$HOME
+    item_excludes=()
     item_root=no
     item_required=no
     case $1 in
@@ -102,6 +105,15 @@ item_spec() {
             item_base=$(dirname "$dir") item_root=yes item_required=yes
             item_paths=("$(basename "$dir")")
             ;;
+        kiwix)
+            # Without its .zim files, which are compressed already and hold
+            # nothing secret: backup-host copies them as they are, to
+            # kiwix_zim_dir.
+            local dir=${KIWIX_DIR:-$backup_sysroot/srv/kiwix}
+            item_base=$(dirname "$dir") item_root=yes item_required=yes
+            item_paths=("$(basename "$dir")")
+            item_excludes=("$(basename "$dir")/data/*.zim")
+            ;;
         maildir)
             # With ssh-fetch-mail's staging directory: a message fetched but
             # not yet delivered is there, and no longer on the remote host.
@@ -127,6 +139,11 @@ item_spec() {
 backup_archive() {
     echo "$backup_dir/$1.tar.zst.age"
 }
+
+# Where backup-host copies Kiwix's .zim files: as they are, neither archived
+# nor encrypted, and only the current copy of each.
+# shellcheck disable=SC2034  # for backup-host and setup.d/kiwix
+kiwix_zim_dir=$backup_dir/kiwix-zim
 
 # Succeed if this host's backup.txt lists the item NAME.
 #   backup_listed NAME

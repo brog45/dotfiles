@@ -1,0 +1,185 @@
+#!/usr/bin/bash
+
+# Tests for setup.d/kiwix, installing jeeves's hosts/jeeves/kiwix/ into a
+# throwaway directory behind a fake docker and a fake curl, which serves
+# ghcr.io's tag list and the .zim files in a throwaway directory: a fresh
+# install with nothing to serve, taking Immich's Tailscale auth key, picking
+# the newest 3.x release, downloading only the files missing, checking their
+# SHA-256, never deleting a .zim file, rerunning, --update, and doing nothing
+# on a host without Kiwix. Needs no root, Docker or network, and runs in under
+# a second.
+#
+# Usage: tests/kiwix-test
+
+set -uo pipefail
+
+repo=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+passed=0
+failed=0
+
+check() {
+    local name=$1
+    shift
+    if "$@"; then
+        passed=$((passed + 1))
+    else
+        failed=$((failed + 1))
+        printf 'FAIL: %s\n' "$name"
+        printf '  output:\n    %s\n' "${out//$'\n'/$'\n'    }"
+    fi
+}
+
+# The fake docker logs each call; "docker info" and "docker compose version"
+# succeed. The fake curl logs each URL. It serves a token and the tags in
+# $TAGS for ghcr.io, and for download.kiwix.org the file of the URL's name in
+# $WEB, if there is one, else fails as a 404 would.
+mkdir "$work/bin" "$work/web"
+cat >"$work/bin/docker" <<'EOF'
+#!/usr/bin/bash
+echo "$*" >>"$DOCKER_LOG"
+EOF
+cat >"$work/bin/curl" <<'EOF'
+#!/usr/bin/bash
+out=- url=
+while [ $# -gt 0 ]; do
+    case $1 in
+        -o) out=$2; shift ;;
+        -H | -C) shift ;;
+        http*) url=$1 ;;
+    esac
+    shift
+done
+echo "$url" >>"$CURL_LOG"
+case $url in
+    https://ghcr.io/token*) echo '{"token":"t"}' ;;
+    https://ghcr.io/v2/*/tags/list*)
+        printf '{"name":"kiwix/kiwix-serve","tags":[%s]}\n' "$(sed 's/.*/"&"/' "$TAGS" | paste -sd,)"
+        ;;
+    *)
+        file=$WEB/${url##*/}
+        [ -f "$file" ] || exit 22
+        if [ "$out" = - ]; then cat "$file"; else cp "$file" "$out"; fi
+        ;;
+esac
+EOF
+chmod +x "$work/bin/"*
+
+export HOME=$work/home PATH=$work/bin:$PATH DOCKER_LOG=$work/docker.log CURL_LOG=$work/curl.log
+export WEB=$work/web TAGS=$work/tags
+# Restoring from a backup is tested in tests/backup-test.
+export KIWIX_DIR=$work/srv/kiwix IMMICH_DIR=$work/srv/immich DOTFILES_HOST=jeeves DOTFILES_NO_RESTORE=1
+mkdir -p "$HOME" "$work/srv"
+dir=$KIWIX_DIR
+env=$dir/.env
+src=$repo/hosts/jeeves/kiwix
+printf '%s\n' latest 3.7.0 3.7.0-2 3.8.2 3.8.2-1 2.0.0 >"$TAGS"
+
+# stdin is not a terminal, so the step never asks for a key.
+#   run [ARG...]
+run() {
+    : >"$DOCKER_LOG"
+    : >"$CURL_LOG"
+    out=$("$repo/setup.d/kiwix" "$@" </dev/null 2>&1)
+    rc=$?
+}
+
+setting() {
+    sed -n "s/^$1=//p" "$env"
+}
+
+started() {
+    grep -q "^compose -f $dir/compose.yaml up -d" "$DOCKER_LOG"
+}
+
+not_started() {
+    ! started
+}
+
+# grep -q, negated.
+lacks() {
+    ! grep -q "$@"
+}
+
+# Fresh install, with no key and nothing to serve: set up, but not started.
+run
+check 'fresh install succeeds' [ "$rc" -eq 0 ]
+check 'compose.yaml is installed' cmp -s "$src/compose.yaml" "$dir/compose.yaml"
+check 'serve.json is installed' cmp -s "$src/tailscale-config/serve.json" "$dir/tailscale-config/serve.json"
+check 'download.txt is installed' cmp -s "$src/download.txt" "$dir/download.txt"
+check 'data/ is made' [ -d "$dir/data" ]
+check 'tailscale/ is made' [ -d "$dir/tailscale" ]
+check '/srv/kiwix is only yours' [ "$(stat -c %a "$dir")" = 700 ]
+check '.env is only yours' [ "$(stat -c %a "$env")" = 600 ]
+check 'KIWIX_VERSION is the newest 3.x' [ "$(setting KIWIX_VERSION)" = 3.8.2-1 ]
+check 'TS_AUTHKEY is added, empty' grep -qx 'TS_AUTHKEY=' "$env"
+check 'not started without a key' not_started
+check 'says how to start it' grep -q 'setup kiwix' <<<"$out"
+check 'nothing is downloaded without a key' lacks download.kiwix.org "$CURL_LOG"
+
+# Immich's key is taken; the dead URLs only warn; the one served is
+# downloaded and checked.
+mkdir -p "$IMMICH_DIR"
+printf 'DB_PASSWORD=x\nTS_AUTHKEY=tskey-auth-immich\n' >"$IMMICH_DIR/.env"
+echo books >"$WEB/wikibooks_en_all_maxi_2021-03.zim"
+(cd "$WEB" && sha256sum wikibooks_en_all_maxi_2021-03.zim >wikibooks_en_all_maxi_2021-03.zim.sha256)
+run
+check "run with Immich's key succeeds" [ "$rc" -eq 0 ]
+check "Immich's key is taken" [ "$(setting TS_AUTHKEY)" = tskey-auth-immich ]
+check 'the file served is downloaded' grep -qx books "$dir/data/wikibooks_en_all_maxi_2021-03.zim"
+check 'a dead URL only warns' grep -q 'cannot download .*wiktionary' <<<"$out"
+check 'no partial download is left' [ -z "$(find "$dir/data" -name '.*')" ]
+check 'started' started
+check 'and restarted, to read the new file' grep -qx "compose -f $dir/compose.yaml restart kiwix-serve" "$DOCKER_LOG"
+check 'images are not pulled without --update' lacks ' pull' "$DOCKER_LOG"
+
+# Rerunning downloads nothing and changes nothing.
+cp "$env" "$work/env.before"
+run
+check 'rerun succeeds' [ "$rc" -eq 0 ]
+check 'rerun keeps .env as it was' cmp -s "$work/env.before" "$env"
+check 'rerun installs nothing' lacks Installed <<<"$out"
+check 'a file there is not downloaded again' lacks wikibooks "$CURL_LOG"
+check 'rerun does not restart it' lacks restart "$DOCKER_LOG"
+
+# A file not listed is kept, and one whose SHA-256 does not match is not
+# installed.
+echo mine >"$dir/data/mine.zim"
+echo dictionary >"$WEB/wiktionary_en_all_maxi_2024-05.zim"
+echo "0000  wiktionary_en_all_maxi_2024-05.zim" >"$WEB/wiktionary_en_all_maxi_2024-05.zim.sha256"
+run
+check 'run with a bad download succeeds' [ "$rc" -eq 0 ]
+check 'a file not listed is kept' grep -qx mine "$dir/data/mine.zim"
+check 'a file that does not match is not installed' [ ! -e "$dir/data/wiktionary_en_all_maxi_2024-05.zim" ]
+check 'nor left partly downloaded' [ -z "$(find "$dir/data" -name '.*')" ]
+check 'and says so' grep -q 'does not match' <<<"$out"
+
+# --update moves to the newest 3.x, pulls, and points out a 4.x.
+printf '%s\n' 3.9.0 4.0.0 >>"$TAGS"
+run --update
+check '--update succeeds' [ "$rc" -eq 0 ]
+check '--update moves to the newest 3.x' [ "$(setting KIWIX_VERSION)" = 3.9.0 ]
+check 'and pulls' grep -qx "compose -f $dir/compose.yaml pull" "$DOCKER_LOG"
+check 'and says a 4.x is out' grep -q 'kiwix-serve 4.0.0 is out' <<<"$out"
+sed -i 's/^KIWIX_VERSION=.*/KIWIX_VERSION=3.99.0/' "$env"
+run --update
+check '--update never moves to an older release' [ "$(setting KIWIX_VERSION)" = 3.99.0 ]
+
+# --update where Kiwix is not set up does nothing.
+rm -rf "$dir"
+run --update
+check '--update without Kiwix succeeds' [ "$rc" -eq 0 ]
+check '--update without Kiwix sets nothing up' [ ! -e "$dir" ]
+
+run --nonsense
+check 'an unknown option is refused' [ "$rc" -eq 2 ]
+
+# A host without Kiwix: nothing happens.
+DOTFILES_HOST=larry run
+check 'other host succeeds' [ "$rc" -eq 0 ]
+check 'other host installs nothing' [ ! -e "$dir" ]
+
+printf '%d passed, %d failed\n' "$passed" "$failed"
+[ "$failed" -eq 0 ]

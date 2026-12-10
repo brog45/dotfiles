@@ -1,0 +1,152 @@
+# shellcheck shell=bash
+# Helpers for the setup.d steps that run a Docker Compose project installed
+# under /srv (immich, kiwix): each runs on its own from that directory, with
+# its settings in a .env next to its compose.yaml, and joins the tailnet as
+# its own machine through a Tailscale container whose login is kept in
+# tailscale/ there. The sourcing script must source lib/terminal first, and set
+# env to the project's .env for the setting functions.
+
+# Set docker to the command that runs Docker: docker, or sudo docker until you
+# are in the docker group, which you are not until you log in again after the
+# docker-group step. Stops if Docker Compose is not installed.
+compose_docker() {
+    if docker info >/dev/null 2>&1; then
+        docker=(docker)
+    else
+        docker=(sudo docker)
+    fi
+    if ! "${docker[@]}" compose version >/dev/null; then
+        echo "Docker Compose is not installed" >&2
+        exit 1
+    fi
+}
+
+# Make DIR if it is missing: yours, and readable only by you.
+#   compose_make_dir DIR
+compose_make_dir() {
+    local dir=$1
+    [[ ! -d $dir ]] || return 0
+    if [[ -w $(dirname "$dir") ]]; then
+        mkdir -m 700 "$dir"
+    else
+        # /srv is root's; everything under it can be yours.
+        sudo install -d -m 700 -o "$(id -u)" -g "$(id -g)" "$dir"
+    fi
+    echo "Created $dir"
+}
+
+# Copy each file under SRC to the same path under DIR, replacing a copy that
+# differs. A file deleted from SRC stays in DIR until removed by hand.
+#   compose_install SRC DIR
+compose_install() {
+    local src=$1 dir=$2 file rel
+    while IFS= read -r -d '' file; do
+        rel=${file#"$src"/}
+        if ! cmp -s "$file" "$dir/$rel"; then
+            mkdir -p "$(dirname "$dir/$rel")"
+            cp "$file" "$dir/$rel"
+            echo "Installed $dir/$rel"
+        fi
+    done < <(find "$src" -type f -print0)
+}
+
+# A setting's value in $env, empty when unset.
+#   get_setting KEY
+# shellcheck disable=SC2154  # env is set by the sourcing script
+get_setting() {
+    sed -n "s/^$1=//p" "$env" | tail -n 1
+}
+
+# Set a setting in $env: in place if it has a line, else on a new line at the
+# end, after the comment lines given.
+#   set_setting KEY VALUE [COMMENT...]
+set_setting() {
+    local key=$1 value=$2
+    shift 2
+    if grep -q "^$key=" "$env"; then
+        KEY=$key VALUE=$value awk '
+            index($0, ENVIRON["KEY"] "=") == 1 { $0 = ENVIRON["KEY"] "=" ENVIRON["VALUE"] }
+            { print }' "$env" >"$env.new"
+        mv "$env.new" "$env"
+    else
+        {
+            printf '# %s\n' "$@"
+            printf '%s=%s\n' "$key" "$value"
+        } >>"$env"
+    fi
+}
+
+# Make sure $env has TS_AUTHKEY, holding a key unless the machine MACHINE has
+# logged in already (its login is in DIR/tailscale). Without a key, takes the
+# one in the .env file OTHER, if given and it has one (a reusable key serves
+# more than one machine); else asks for one on a terminal. Given none, says how
+# to start LABEL later, with the setup step STEP, and exits.
+#   compose_ts_authkey DIR MACHINE LABEL STEP [OTHER]
+compose_ts_authkey() {
+    local dir=$1 machine=$2 label=$3 step=$4 other=${5:-} key
+    if ! grep -q '^TS_AUTHKEY=' "$env"; then
+        set_setting TS_AUTHKEY "" \
+            "Tailscale auth key for the $machine machine, needed only until it first" \
+            "logs in; its login is then kept in tailscale/. Use a tagged key, so that" \
+            "the machine's key does not expire."
+        echo "Added TS_AUTHKEY to $env"
+    fi
+    if [[ -n $(get_setting TS_AUTHKEY) || -n $(ls -A "$dir/tailscale") ]]; then
+        return 0
+    fi
+    if [[ -n $other && -r $other ]]; then
+        key=$(sed -n 's/^TS_AUTHKEY=//p' "$other" | tail -n 1)
+        if [[ -n $key ]]; then
+            set_setting TS_AUTHKEY "$key"
+            echo "Set TS_AUTHKEY in $env to the key in $other"
+            return 0
+        fi
+    fi
+    key=
+    if [[ -t 0 ]]; then
+        to_terminal
+        echo "$label joins the tailnet as its own machine, $machine, which needs a" >&3
+        echo "Tailscale auth key (a tagged one, so that the machine's key does not expire)." >&3
+        read -rsp "Paste a key, or press Enter to start $label later: " key <&0 2>&3
+        echo >&3
+    fi
+    if [[ -z $key ]]; then
+        to_terminal
+        echo "Not starting $label: no Tailscale auth key. Put one after TS_AUTHKEY=" >&3
+        echo "in $env, then run: setup $step" >&3
+        exit 0
+    fi
+    set_setting TS_AUTHKEY "$key"
+    echo "Set TS_AUTHKEY in $env"
+}
+
+# Pull each image in DIR/image-digests.txt (written by backup-host) by its
+# digest, and tag it as the compose file names it, so that compose runs the
+# versions the backup was made with rather than pulling newer ones. An image
+# the compose file names by digest already is only pulled.
+#   restore_images DIR
+restore_images() {
+    local dir=$1 ref digest
+    [[ -f $dir/image-digests.txt ]] || return 0
+    while read -r ref digest; do
+        [[ -n $ref ]] || continue
+        echo "Pulling $ref as the backup ran it, $digest"
+        "${docker[@]}" pull "$digest"
+        if [[ $ref != *@* ]]; then
+            "${docker[@]}" tag "$digest" "$ref"
+        fi
+    done <"$dir/image-digests.txt"
+}
+
+# Start the project in DIR, pulling missing images and recreating only the
+# containers whose config changed, and wait for it to be healthy. Docker
+# restarts it at every boot. With --pull, first pulls newer images for the
+# tags the compose file names.
+#   compose_up DIR [--pull]
+compose_up() {
+    local compose=("${docker[@]}" compose -f "$1/compose.yaml")
+    if [[ ${2:-} == --pull ]]; then
+        "${compose[@]}" pull
+    fi
+    "${compose[@]}" up -d --wait --wait-timeout 600
+}

@@ -1,0 +1,215 @@
+#!/usr/bin/bash
+
+set -euo pipefail
+
+# Install the Kiwix offline-content server (kiwix-serve) into /srv/kiwix on a
+# host whose hosts/<host>/kiwix/ has a compose.yaml (jeeves), so that it runs
+# on its own, as setup.d/immich does Immich: nothing there refers back to this
+# repo. Copies each file under hosts/<host>/kiwix/ to the same path under
+# /srv/kiwix, replacing a copy that differs, and makes the data directories.
+# Fills in /srv/kiwix/.env: KIWIX_VERSION, the newest kiwix-serve 3.x release,
+# if it is unset; and TS_AUTHKEY, until the kiwix machine has logged in, taking
+# the key in /srv/immich/.env if there is one, else asking for one.
+#
+# Downloads each .zim file in download.txt that data/ lacks, resuming a
+# download cut short, and checks it against the SHA-256 that Kiwix publishes
+# next to it. A download that fails only warns. It never deletes a .zim file,
+# listed or not. Then, if data/ has a .zim file, starts Kiwix, recreating any
+# container whose config changed, and waits for it to be healthy; Docker
+# restarts it at every boot. kiwix-serve only reads the .zim files there when
+# it starts, so it is restarted after a download. KIWIX_DIR overrides
+# /srv/kiwix and IMMICH_DIR /srv/immich, for tests.
+#
+# --update (run by do-updates) also moves KIWIX_VERSION to the newest 3.x
+# release, and pulls newer images for the tags the compose file names. It
+# never moves to a 4.x, which might need the .zim files converted; it says
+# when there is one. Where Kiwix is not set up yet, --update does nothing.
+#
+# On a new install, with no .env yet, it first restores /srv/kiwix from this
+# host's backup (see lib/backup), copies the .zim files back from the backup's
+# kiwix-zim/, and pulls the images the backup was made with, tagged as the
+# compose file names them.
+#
+# Usage: setup.d/kiwix [--update]
+
+repo_root=$(dirname "$(dirname "$(readlink -f "$0")")")
+# shellcheck source=lib/host-lists
+. "$repo_root/lib/host-lists"
+# shellcheck source=lib/terminal
+. "$repo_root/lib/terminal"
+# shellcheck source=lib/backup
+. "$repo_root/lib/backup"
+# shellcheck source=lib/compose
+. "$repo_root/lib/compose"
+
+update=false
+case ${1:-} in
+    '') ;;
+    --update) update=true ;;
+    *)
+        sed -n 's/^# Usage: //p' "$0" >&2
+        exit 2
+        ;;
+esac
+
+src=$host_dir/kiwix
+dir=${KIWIX_DIR:-/srv/kiwix}
+env=$dir/.env
+immich_env=${IMMICH_DIR:-/srv/immich}/.env
+image=ghcr.io/kiwix/kiwix-serve
+major=3
+
+if [[ ! -f $src/compose.yaml ]]; then
+    echo "No ${src#"$repo_root"/}/compose.yaml; Kiwix is not installed on $host"
+    exit 0
+fi
+if $update && [[ ! -e $env ]]; then
+    echo "Kiwix is not set up on $host yet; to set it up, run: setup kiwix"
+    exit 0
+fi
+
+compose_docker
+
+# Copy the .zim files in the backup's kiwix-zim/ that data/ lacks back there.
+restore_zims() {
+    local file name
+    if [[ ! -d $kiwix_zim_dir ]]; then
+        echo "Warning: there is no $kiwix_zim_dir; not restoring Kiwix's .zim files" >&2
+        return 0
+    fi
+    mkdir -p "$dir/data"
+    shopt -s nullglob
+    for file in "$kiwix_zim_dir"/*.zim; do
+        name=${file##*/}
+        [[ ! -e $dir/data/$name ]] || continue
+        echo "Restoring $name from $kiwix_zim_dir"
+        cp "$file" "$dir/data/.$name.part"
+        mv "$dir/data/.$name.part" "$dir/data/$name"
+    done
+    shopt -u nullglob
+}
+
+if [[ ! -e $env ]] && restore_wanted kiwix; then
+    restore_item kiwix
+    restore_zims
+    restore_images "$dir"
+fi
+
+# Only you can read the settings and data. kiwix-serve runs as uid 1000.
+umask 077
+compose_make_dir "$dir"
+# Docker would create a missing one as root.
+mkdir -p "$dir"/{data,tailscale}
+
+compose_install "$src" "$dir"
+
+if [[ ! -e $env ]]; then
+    echo "# Settings for Kiwix's compose.yaml, next to this file." >"$env"
+    echo "Created $env"
+fi
+
+# Print kiwix-serve's release tags on ghcr.io, such as 3.8.2 and its rebuilds
+# 3.8.2-1 and so on, oldest first.
+release_tags() {
+    local repo=${image#ghcr.io/} token
+    token=$(curl -fsS "https://ghcr.io/token?scope=repository:$repo:pull" |
+        sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
+    [[ -n $token ]] || return 1
+    curl -fsS -H "Authorization: Bearer $token" "https://ghcr.io/v2/$repo/tags/list?n=1000" |
+        grep -oE '"[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?"' | tr -d '"' | sort -V
+}
+
+# Print the newest $major.x release, and say if there is a later major one.
+newest_release() {
+    local tags newest later
+    if ! tags=$(release_tags); then
+        echo "Cannot list kiwix-serve's releases on ghcr.io" >&2
+        return 1
+    fi
+    newest=$(grep -E "^$major\." <<<"$tags" | tail -n 1) || true
+    if [[ -z $newest ]]; then
+        echo "ghcr.io has no kiwix-serve $major.x release" >&2
+        return 1
+    fi
+    later=$(awk -F. -v major="$major" '$1 > major' <<<"$tags" | tail -n 1)
+    if [[ -n $later ]]; then
+        to_terminal
+        {
+            echo "kiwix-serve $later is out, but Kiwix stays on $major.x. To move to it, read"
+            echo "its release notes for changes to .zim files, then set KIWIX_VERSION in $env."
+        } >&3
+    fi
+    echo "$newest"
+}
+
+version=$(get_setting KIWIX_VERSION)
+if [[ -z $version ]]; then
+    newest=$(newest_release)
+    set_setting KIWIX_VERSION "$newest" \
+        "The kiwix-serve release to run: setup kiwix --update, which do-updates runs," \
+        "moves it to the newest $major.x."
+    echo "Set KIWIX_VERSION to $newest in $env"
+elif $update; then
+    if ! newest=$(newest_release); then
+        echo "Warning: keeping kiwix-serve $version" >&2
+    elif [[ $newest != "$version" && $(printf '%s\n' "$version" "$newest" | sort -V | tail -n 1) == "$newest" ]]; then
+        set_setting KIWIX_VERSION "$newest"
+        echo "Moved KIWIX_VERSION from $version to $newest in $env"
+    fi
+fi
+
+compose_ts_authkey "$dir" kiwix Kiwix kiwix "$immich_env"
+
+# Download URL into data/, unless it is there already, as the header says.
+# Succeeds only if it downloaded the file.
+#   download URL
+download() {
+    local url=$1 name part sum
+    name=${url##*/}
+    part=$dir/data/.$name.part
+    [[ ! -e $dir/data/$name ]] || return 1
+    echo "Downloading $url"
+    if ! curl -fL --retry 3 -C - -o "$part" "$url"; then
+        echo "Warning: cannot download $url" >&2
+        [[ -s $part ]] || rm -f "$part"
+        return 1
+    fi
+    if sum=$(curl -fsSL "$url.sha256"); then
+        if [[ $(sha256sum "$part" | cut -d ' ' -f 1) != "${sum%% *}" ]]; then
+            echo "Warning: $url does not match its SHA-256; deleted it" >&2
+            rm -f "$part"
+            return 1
+        fi
+    else
+        echo "Warning: Kiwix has no SHA-256 for $url; not checked" >&2
+    fi
+    mv "$part" "$dir/data/$name"
+    echo "Downloaded $dir/data/$name"
+}
+
+downloaded=false
+while IFS= read -r url; do
+    if download "$url"; then
+        downloaded=true
+    fi
+done < <(read_list "$dir/download.txt")
+
+shopt -s nullglob
+zims=("$dir"/data/*.zim)
+shopt -u nullglob
+if [[ ${#zims[@]} -eq 0 ]]; then
+    to_terminal
+    echo "Not starting Kiwix: there are no .zim files in $dir/data." >&3
+    echo "Put some there, then run: setup kiwix" >&3
+    exit 0
+fi
+
+if $update; then
+    compose_up "$dir" --pull
+else
+    compose_up "$dir"
+fi
+if $downloaded; then
+    "${docker[@]}" compose -f "$dir/compose.yaml" restart kiwix-serve
+fi
+echo "Kiwix is running from $dir"

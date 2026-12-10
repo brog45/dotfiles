@@ -2,16 +2,33 @@
 
 set -euo pipefail
 
+# Update this machine: apt packages, flatpaks, opa, and the Immich and Kiwix
+# servers where they are set up (jeeves), each within its major version. A
+# "# ..." heading before each command marks where its output starts.
+
+echo '# apt update'
 sudo apt update
+echo $'\n# apt full-upgrade'
 sudo apt full-upgrade --auto-remove
 
 if command -v flatpak &>/dev/null; then
+    echo $'\n# Flatpak updates (system)'
     sudo flatpak update --system -y
+    echo $'\n# Flatpak updates (user)'
     flatpak update --user -y
 fi
 
-# opa has no apt package (see setup.d/install-opa), so its setup step does the
-# update: it replaces an older opa with the latest release.
 # This is stow/.local/bin/do-updates in the repo, three levels down.
 repo_root=$(readlink -f "$(dirname "$(readlink -f "$0")")/../../..")
+
+# opa has no apt package (see setup.d/install-opa), so its setup step does the
+# update: it replaces an older opa with the latest release.
+echo $'\n# opa'
 "$repo_root/setup.d/install-opa"
+
+# The setup steps update the images (Kiwix's to the newest 3.x release), and
+# do nothing on a host without these servers.
+echo $'\n# Immich'
+"$repo_root/setup.d/immich" --update
+echo $'\n# Kiwix'
+"$repo_root/setup.d/kiwix" --update

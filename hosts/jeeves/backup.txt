@@ -5,6 +5,7 @@ ssh
 tailscale
 syncthing
 immich
+kiwix
 maildir
 src
 config

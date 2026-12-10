@@ -1,10 +1,12 @@
 #!/usr/bin/bash
 
 # Tests for backup-host and the setup steps that restore from its backups
-# (restore-config, immich, ssh-key, ssh-host-keys, tailscale, restore-home),
-# as jeeves, in throwaway directories: the home directory, the system paths
+# (restore-config, immich, kiwix, ssh-key, ssh-host-keys, tailscale,
+# restore-home), with backup-host's copies of Kiwix's .zim files, as jeeves,
+# in throwaway directories: the home directory, the system paths
 # (BACKUP_SYSROOT) and the backup drive (BACKUP_DIR), behind a fake sudo,
-# docker, systemctl and tailscale, with a test age key that has no passphrase.
+# docker, systemctl, tailscale and curl, with a test age key that has no
+# passphrase.
 # It backs up a machine, restores onto a fresh one, and checks that every
 # item comes back, that a restore keeps what is there already and never
 # happens twice, that the machine backed up restores nothing, and that a
@@ -50,9 +52,9 @@ lacks() {
 }
 
 # The fakes log each call to $LOG. sudo runs its command as you. docker's
-# compose lists two images, one by tag and one by digest, and its image
-# inspect gives their digests. tailscale reports a login once its state file
-# is there.
+# compose lists two images for Immich, one by tag and one by digest, and one
+# for Kiwix, and its image inspect gives their digests. tailscale reports a
+# login once its state file is there. curl fails, as for a URL that is gone.
 mkdir "$work/bin"
 cat >"$work/bin/sudo" <<'EOF'
 #!/usr/bin/bash
@@ -62,6 +64,12 @@ cat >"$work/bin/docker" <<'EOF'
 #!/usr/bin/bash
 echo "docker $*" >>"$LOG"
 case "$*" in
+    *kiwix*"config --images"*)
+        echo ghcr.io/kiwix/kiwix-serve:3.8.2
+        ;;
+    "image inspect"*kiwix-serve*)
+        echo ghcr.io/kiwix/kiwix-serve@sha256:2222
+        ;;
     *"config --images"*)
         echo ghcr.io/immich-app/immich-server:v3
         echo docker.io/valkey/valkey:9@sha256:aaaa
@@ -89,6 +97,11 @@ if [ "$1" = status ]; then
     fi
 fi
 EOF
+cat >"$work/bin/curl" <<'EOF'
+#!/usr/bin/bash
+echo "curl $*" >>"$LOG"
+exit 22
+EOF
 chmod +x "$work/bin/"*
 
 export PATH=$work/bin:$PATH LOG=$work/log DOTFILES_HOST=jeeves
@@ -107,7 +120,7 @@ export BACKUP_IDENTITY=$work/key.txt
 #   machine NAME
 machine() {
     export HOME=$work/$1/home BACKUP_SYSROOT=$work/$1/root BACKUP_REPO_DIR=$work/$1/repo
-    export IMMICH_DIR=$BACKUP_SYSROOT/srv/immich
+    export IMMICH_DIR=$BACKUP_SYSROOT/srv/immich KIWIX_DIR=$BACKUP_SYSROOT/srv/kiwix
     mkdir -p "$HOME" "$BACKUP_SYSROOT" "$BACKUP_REPO_DIR"
 }
 
@@ -171,6 +184,14 @@ echo node >"$BACKUP_SYSROOT/var/lib/tailscale/tailscaled.state"
 echo 16 >"$IMMICH_DIR/postgres/PG_VERSION"
 printf 'DB_PASSWORD=secret\nPICTURES_LOCATION=%s/Pictures\nTS_AUTHKEY=\n' "$HOME" >"$IMMICH_DIR/.env"
 cp "$repo/hosts/jeeves/immich/compose.yaml" "$IMMICH_DIR/"
+mkdir -p "$KIWIX_DIR/data" "$KIWIX_DIR/tailscale"
+cp "$repo/hosts/jeeves/kiwix/compose.yaml" "$repo/hosts/jeeves/kiwix/download.txt" "$KIWIX_DIR/"
+printf 'KIWIX_VERSION=3.8.2\nTS_AUTHKEY=\n' >"$KIWIX_DIR/.env"
+echo kiwix-node >"$KIWIX_DIR/tailscale/tailscaled.state"
+echo books >"$KIWIX_DIR/data/a.zim"
+echo dictionary >"$KIWIX_DIR/data/b.zim"
+echo notes >"$KIWIX_DIR/data/notes.txt"
+zims=$BACKUP_DIR/jeeves/kiwix-zim
 
 # Backing up.
 run "$repo/backup-host"
@@ -191,6 +212,38 @@ check 'the image digests are saved' grep -qx 'ghcr.io/immich-app/immich-server:v
 check 'a digest without docker.io/ is matched' grep -qx 'docker.io/valkey/valkey:9@sha256:aaaa valkey/valkey@sha256:aaaa' "$IMMICH_DIR/image-digests.txt"
 check 'the digests are in the archive' grep -qx immich/image-digests.txt < <(listing immich)
 check 'the machine backed up is marked as having nothing to restore' grep -q 'backed up from here' "$HOME/.local/state/dotfiles/restored/config"
+check 'Kiwix is stopped to back it up' grep -q "docker compose -f $KIWIX_DIR/compose.yaml stop" "$LOG"
+check 'Kiwix is started again' grep -q "docker compose -f $KIWIX_DIR/compose.yaml start" "$LOG"
+check "Kiwix's image digest is saved" grep -qx 'ghcr.io/kiwix/kiwix-serve:3.8.2 ghcr.io/kiwix/kiwix-serve@sha256:2222' "$KIWIX_DIR/image-digests.txt"
+check "Kiwix's settings are archived" grep -qx kiwix/.env < <(listing kiwix)
+check "the kiwix machine's login is archived" grep -qx kiwix/tailscale/tailscaled.state < <(listing kiwix)
+check 'other files in data/ are archived' grep -qx kiwix/data/notes.txt < <(listing kiwix)
+check 'the .zim files are not archived' lacks '\.zim$' < <(listing kiwix)
+check 'the .zim files are copied as they are' cmp -s "$KIWIX_DIR/data/a.zim" "$zims/a.zim"
+check 'each of them' cmp -s "$KIWIX_DIR/data/b.zim" "$zims/b.zim"
+check 'with their modification times' [ "$(stat -c %Y "$KIWIX_DIR/data/a.zim")" = "$(stat -c %Y "$zims/a.zim")" ]
+check 'and the copies are checked' grep -q 'the .zim copies (a.zim b.zim) are the size' <<<"$out"
+
+# A .zim file already copied is not copied again; a new one is; the copy of
+# one deleted is deleted.
+rm "$KIWIX_DIR/data/b.zim"
+echo guides >"$KIWIX_DIR/data/c.zim"
+run "$repo/backup-host" kiwix
+check 'backing up Kiwix again succeeds' [ "$rc" -eq 0 ]
+check 'a copied file is not copied again' lacks 'Copying a.zim' <<<"$out"
+check 'a new file is copied' cmp -s "$KIWIX_DIR/data/c.zim" "$zims/c.zim"
+check "a deleted file's copy is deleted" [ ! -e "$zims/b.zim" ]
+check 'only the new copy is checked' grep -q 'the .zim copies (c.zim) are the size' <<<"$out"
+
+# With no .zim files in data/, the copies are kept.
+mkdir "$work/aside"
+mv "$KIWIX_DIR/data/"*.zim "$work/aside/"
+run "$repo/backup-host" --no-verify kiwix
+check 'backing up Kiwix with no .zim files succeeds' [ "$rc" -eq 0 ]
+check 'and warns' grep -q 'no .zim files' <<<"$out"
+check 'and keeps the copies' [ -f "$zims/a.zim" ]
+check 'all of them' [ -f "$zims/c.zim" ]
+mv "$work/aside/"*.zim "$KIWIX_DIR/data/"
 
 run "$repo/backup-host" --no-verify src
 check 'a second backup succeeds' [ "$rc" -eq 0 ]
@@ -208,7 +261,7 @@ check 'it leaves Immich stopped' lacks 'compose.* start' "$LOG"
 check 'and says to power off' grep -q 'Power off' <<<"$out"
 
 # The old machine restores nothing.
-for step in restore-config ssh-key ssh-host-keys tailscale restore-home immich; do
+for step in restore-config ssh-key ssh-host-keys tailscale restore-home immich kiwix; do
     run "$repo/setup.d/$step"
     check "the old machine's $step succeeds" [ "$rc" -eq 0 ]
     check "the old machine's $step restores nothing" lacks Restoring <<<"$out"
@@ -242,6 +295,20 @@ check 'the rerun restores nothing' lacks Restoring <<<"$out"
 rm "$HOME/.local/state/dotfiles/immich-waits-for-pictures"
 run "$repo/setup.d/immich"
 check 'Immich starts once it is told to' grep -q "docker compose -f $IMMICH_DIR/compose.yaml up -d" "$LOG"
+
+run "$repo/setup.d/kiwix"
+check 'kiwix succeeds' [ "$rc" -eq 0 ]
+check "Kiwix's settings are restored" grep -qx KIWIX_VERSION=3.8.2 "$KIWIX_DIR/.env"
+check "the kiwix machine's login is restored" grep -qx kiwix-node "$KIWIX_DIR/tailscale/tailscaled.state"
+check 'the .zim files are restored' grep -qx books "$KIWIX_DIR/data/a.zim"
+check 'each of them' grep -qx guides "$KIWIX_DIR/data/c.zim"
+check "Kiwix's image is pulled by its digest" grep -qx 'docker pull ghcr.io/kiwix/kiwix-serve@sha256:2222' "$LOG"
+check 'and tagged as the compose file names it' grep -qx 'docker tag ghcr.io/kiwix/kiwix-serve@sha256:2222 ghcr.io/kiwix/kiwix-serve:3.8.2' "$LOG"
+check 'Kiwix starts' grep -q "docker compose -f $KIWIX_DIR/compose.yaml up -d" "$LOG"
+rm "$KIWIX_DIR/data/c.zim"
+run "$repo/setup.d/kiwix"
+check 'rerunning kiwix restores nothing' lacks Restoring <<<"$out"
+check 'not even a .zim file deleted since' [ ! -e "$KIWIX_DIR/data/c.zim" ]
 
 run "$repo/setup.d/ssh-key"
 check 'ssh-key succeeds' [ "$rc" -eq 0 ]
@@ -294,6 +361,9 @@ check 'and says to mount it' grep -q 'Mount the backup drive' <<<"$out"
 check 'and makes no key' [ ! -e "$HOME/.ssh/id_ed25519" ]
 run "$repo/setup.d/tailscale"
 check 'tailscale stops without the drive' [ "$rc" -ne 0 ]
+run "$repo/setup.d/kiwix"
+check 'kiwix stops without the drive' [ "$rc" -ne 0 ]
+check 'and makes no kiwix machine' [ ! -e "$KIWIX_DIR/.env" ]
 run "$repo/setup.d/restore-config"
 check 'restore-config goes on without the drive' [ "$rc" -eq 0 ]
 check 'and warns' grep -q 'not restoring config' <<<"$out"

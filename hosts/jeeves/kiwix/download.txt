@@ -1,3 +1,11 @@
+# The .zim files Kiwix serves, from download.kiwix.org. The kiwix setup step
+# downloads each one data/ lacks, and never deletes a file, listed or not.
+#
+# Kiwix keeps only its newest editions, and all of these now return 404, the
+# ifixit one included (its URL follows the naming of Kiwix's ifixit files; the
+# original source was not recorded). The backup's copies in kiwix-zim/ are
+# what restores them.
 https://download.kiwix.org/zim/wiktionary/wiktionary_en_all_maxi_2024-05.zim
 https://download.kiwix.org/zim/wikiversity/wikiversity_en_all_maxi_2021-03.zim
 https://download.kiwix.org/zim/wikibooks/wikibooks_en_all_maxi_2021-03.zim
+https://download.kiwix.org/zim/ifixit/ifixit_en_all_2024-12.zim

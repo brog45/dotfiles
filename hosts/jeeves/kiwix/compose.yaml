@@ -1,11 +1,52 @@
-version: '3'
+# Kiwix offline-content server on jeeves. The kiwix setup step installs this as
+# /srv/kiwix/compose.yaml, next to the data, and reruns replace that copy, so
+# change it here. The kiwix-serve version and the Tailscale auth key come from
+# /srv/kiwix/.env, which the step fills in. Paths are relative to /srv/kiwix.
+# See README.md.
+
+name: kiwix
+
 services:
- kiwix-serve:
-   image: ghcr.io/kiwix/kiwix-serve:3.7.0
-   container_name: kiwix
-   volumes:
-     - ./data:/data
-   ports:
-     - '8080:8080'
-   command:
-     "*.zim"   # to include all .zim-files in the mounted directory.
+  kiwix-serve:
+    container_name: kiwix_serve
+    # The newest 3.x release, which `setup kiwix --update` (run by do-updates)
+    # finds and writes to .env: kiwix-serve publishes no tag for its major
+    # version alone.
+    image: ghcr.io/kiwix/kiwix-serve:${KIWIX_VERSION}
+    volumes:
+      - ./data:/data:ro
+    # Serves every .zim file in data/, as they are when it starts.
+    command: '*.zim'
+    restart: always
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/"]
+      interval: 30s
+      start_period: 60s
+    # The image's own user is 1001; the data is yours.
+    user: 1000:1000
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - NET_RAW
+
+  # Kiwix's only way in: joins the tailnet as its own machine, "kiwix", and
+  # serves https://kiwix.<tailnet>.ts.net with a Tailscale certificate.
+  tailscale:
+    container_name: kiwix_tailscale
+    image: docker.io/tailscale/tailscale:stable
+    hostname: kiwix
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY}
+      TS_AUTH_ONCE: "true"
+      TS_HOSTNAME: kiwix
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SERVE_CONFIG: /config/serve.json
+    volumes:
+      - ./tailscale:/var/lib/tailscale
+      # A directory, not the file, so that edits to it are picked up.
+      - ./tailscale-config:/config:ro
+    depends_on:
+      - kiwix-serve
+    restart: always
+    security_opt:
+      - no-new-privileges:true

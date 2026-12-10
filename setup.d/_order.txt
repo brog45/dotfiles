@@ -19,6 +19,8 @@ restore-config
 docker-group
 # After install-packages-leaves, which installs Docker.
 immich
+# After immich, whose Tailscale auth key it can reuse.
+kiwix
 install-flatpaks
 remove-duplicate-user-flatpaks
 default-browser

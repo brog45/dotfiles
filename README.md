@@ -93,6 +93,9 @@ desktop or an app skip when it is missing. The `install-opa` step, which puts
 Open Policy Agent's release binary in `/usr/local/bin` because Debian and
 Ubuntu do not package it, runs only on hosts with the `dev` profile.
 `do-updates` reruns it, so opa is updated along with everything else.
+`do-updates` also updates Immich and Kiwix where they are set up (see below),
+and prints a `# ...` heading before each command, so you can tell whose output
+is whose.
 
 ## System config
 
@@ -238,30 +241,73 @@ and adds any of these it lacks, keeping the rest:
 It then starts Immich with `docker compose up -d`, which recreates only the
 containers whose config changed, and waits for them to be healthy. Docker
 restarts them at every boot. The step does not update the images to newer
-versions; to do that, run `docker compose pull` and `docker compose up -d` in
-`/srv/immich`.
+versions; `setup.d/immich --update` does, which `do-updates` runs: it pulls
+newer images for the tags `compose.yaml` names, such as `v3`, so Immich stays
+within its major version. Where Immich is not set up yet, `--update` does
+nothing.
+
+## Kiwix on jeeves
+
+The `kiwix` setup step installs the Kiwix offline-content server
+(`kiwix-serve`), which serves the `.zim` files in `/srv/kiwix/data` (offline
+copies of Wikibooks, Wiktionary and the like), the same way the `immich` step
+installs Immich: on a host whose `hosts/<hostname>/kiwix/` has a
+`compose.yaml`, which only jeeves has, reached only over the tailnet, at
+`https://kiwix.<tailnet>.ts.net`, through its own Tailscale container and
+machine, `kiwix`. Everything it needs is in `/srv/kiwix`, readable only by
+you, and the step installs the repository's files there as the `immich` step
+does. `kiwix-serve` only reads the `.zim` files when it starts, so restart it
+after adding one by hand (`docker compose restart kiwix-serve` in
+`/srv/kiwix`); the step restarts it after a download.
+
+The settings are in `/srv/kiwix/.env`, which the step fills in:
+
+- `KIWIX_VERSION`, the `kiwix-serve` release to run. `kiwix-serve` publishes
+  no tag for a major version alone, so the step sets it to the newest 3.x
+  release on ghcr.io, and `setup.d/kiwix --update`, which `do-updates` runs,
+  moves it to the newest one there. It never moves to a 4.x on its own, since
+  that might need the `.zim` files converted; it says when there is one.
+- `TS_AUTHKEY`, as for Immich. The step takes the key in `/srv/immich/.env`
+  if there is one, which works only if that key is reusable and has not
+  expired; otherwise it asks.
+
+`download.txt` lists the `.zim` files to fetch from download.kiwix.org. The
+step downloads each one `data/` lacks, resuming a download cut short, and
+checks it against the SHA-256 Kiwix publishes beside it. It never deletes a
+`.zim` file, listed or not. Kiwix keeps only its newest editions, so the URLs
+listed now return 404; the backup's copies (see below) are what restore those
+files.
 
 ## Backing up and restoring a host
 
 `./backup-host` backs up what `setup` cannot rebuild on a host, so that a new
 install comes back as the same machine: the items its
 `hosts/<hostname>/backup.txt` lists, which only jeeves has (SSH host and user
-keys, Tailscale and Syncthing identities, Immich, `~/Maildir`, `~/src`,
-`~/.config`, Claude Code's `~/.claude`, and this repo's `todo.md`, which git
-ignores). Each goes to
+keys, Tailscale and Syncthing identities, Immich, Kiwix, `~/Maildir`,
+`~/src`, `~/.config`, Claude Code's `~/.claude`, and this repo's `todo.md`,
+which git ignores). Each goes to
 `/mnt/backups/<hostname>/<item>.tar.zst.age`, compressed with zstd and
 encrypted with age. The first run makes the key pair there and asks for a
 passphrase for the private key; after that, backing up needs none, and the
 check at the end, which decrypts and lists each new archive, asks for it once
-(`--no-verify` skips it). Name items to back up only those. `--final` is for
-the last backup before a reinstall: it also stops the ssh-fetch-mail timers,
-waiting for a fetch already running to finish, and leaves them and Immich
-stopped; otherwise Immich is started again as soon as it is archived. It
-needs `age` and `zstd`.
+(`--no-verify` skips it). Name items to back up only those. Immich and Kiwix
+are each stopped while they are archived, and started again as soon as they
+are. `--final` is for the last backup before a reinstall: it also stops the
+ssh-fetch-mail timers, waiting for a fetch already running to finish, and
+leaves them, Immich and Kiwix stopped. It needs `age` and `zstd`.
+
+Kiwix's `.zim` files are left out of its archive: they are compressed already
+and hold nothing secret, so `backup-host` copies them as they are to
+`/mnt/backups/<hostname>/kiwix-zim/`, unencrypted and with no previous copy
+kept. A file whose size and modification time match its copy is not copied
+again, and a copy whose file is gone from `/srv/kiwix/data` is deleted, unless
+that directory has no `.zim` files at all, so an empty one never wipes the
+copies. The check at the end compares the sizes of the new copies.
 
 On a new install, the setup steps that set each thing up restore it first,
 asking for the passphrase once: `restore-config` (`~/.config`, keeping files
-already there), `immich`, `ssh-key`, `ssh-host-keys` (after asking),
+already there), `immich`, `kiwix` (with its `.zim` files), `ssh-key`,
+`ssh-host-keys` (after asking),
 `syncthing` (its identity and config, not its database, so that it fetches
 the folders back rather than deleting them elsewhere), `tailscale` and
 `restore-home` (`~/Maildir`, `~/src`, `~/.claude`, `todo.md`). A step
@@ -321,6 +367,14 @@ while keeping the ones it has, refusing to make a new password for an existing
 database, and doing nothing on other hosts. It needs no root or Docker, and
 takes under a second.
 
+`tests/kiwix-test` checks the `kiwix` setup script the same way, behind a fake
+`docker` and a fake `curl` that serves ghcr.io's tag list and `.zim` files: a
+fresh install with nothing to serve, taking Immich's Tailscale auth key,
+picking the newest 3.x release, downloading only the files missing, checking
+their SHA-256, never deleting a `.zim` file, rerunning, `--update`, and doing
+nothing on other hosts. It needs no root, Docker or network, and takes under a
+second.
+
 `tests/syncthing-test` checks the `syncthing` setup script with two throwaway
 Syncthing instances, one standing in for jeeves behind a fake `ssh`: pairing
 the devices, joining jeeves's folders by label, asking before merging a folder
@@ -332,10 +386,11 @@ seconds.
 
 `tests/backup-test` checks `backup-host` and the setup steps that restore
 from its backups, as jeeves, in throwaway directories behind a fake `sudo`,
-`docker`, `systemctl` and `tailscale`: backing up a machine and restoring
-onto a fresh one, keeping what is there already, never restoring twice or on
-the machine backed up, and stopping without the drive only where a new
-identity would result. It needs `age` and `zstd`, and takes a few seconds.
+`docker`, `systemctl`, `tailscale` and `curl`: backing up a machine and
+restoring onto a fresh one, copying Kiwix's `.zim` files and deleting stale
+copies, keeping what is there already, never restoring twice or on the
+machine backed up, and stopping without the drive only where a new identity
+would result. It needs `age` and `zstd`, and takes a few seconds.
 
 `tests/syncthing-restore-test` checks, with two throwaway Syncthing
 instances, that Syncthing given back only its identity and config, as
