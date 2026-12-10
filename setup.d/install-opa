@@ -50,8 +50,8 @@ trap 'rm -rf "$tmp"' EXIT
 
 echo "Installing opa ${tag#v}${installed:+ (replacing $installed)}"
 base=https://openpolicyagent.org/downloads/$tag
-curl -fsSL -o "$tmp/$file" "$base/$file"
-curl -fsSL -o "$tmp/$file.sha256" "$base/$file.sha256"
+curl -fSL -o "$tmp/$file" "$base/$file"
+curl -fSL -o "$tmp/$file.sha256" "$base/$file.sha256"
 (cd "$tmp" && sha256sum --check --quiet "$file.sha256")
 sudo install -D -o root -g root -m 755 "$tmp/$file" "$bin"
 "$bin" version | head -n 1
