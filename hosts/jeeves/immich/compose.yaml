@@ -48,6 +48,13 @@ services:
     depends_on:
       - immich-server
     restart: always
+    # Healthy only once the machine has logged in, so that the setup step's
+    # `up --wait` fails when the auth key does not work.
+    healthcheck:
+      test: ["CMD", "tailscale", "--socket=/tmp/tailscaled.sock", "status", "--peers=false"]
+      interval: 30s
+      start_period: 60s
+      start_interval: 2s
     security_opt:
       - no-new-privileges:true
 

@@ -141,12 +141,21 @@ restore_images() {
 # Start the project in DIR, pulling missing images and recreating only the
 # containers whose config changed, and wait for it to be healthy. Docker
 # restarts it at every boot. With --pull, first pulls newer images for the
-# tags the compose file names.
+# tags the compose file names. Fails if it does not become healthy, which for
+# the Tailscale container means that its machine has not logged in.
 #   compose_up DIR [--pull]
 compose_up() {
-    local compose=("${docker[@]}" compose -f "$1/compose.yaml")
+    local dir=$1 compose=("${docker[@]}" compose -f "$1/compose.yaml")
     if [[ ${2:-} == --pull ]]; then
         "${compose[@]}" pull
     fi
-    "${compose[@]}" up -d --wait --wait-timeout 600
+    if ! "${compose[@]}" up -d --wait --wait-timeout 600; then
+        to_terminal
+        {
+            echo "$dir did not come up healthy; its logs: ${compose[*]} logs"
+            echo "If its tailscale container has not logged in, its auth key may not work:"
+            echo "put a working one after TS_AUTHKEY= in $dir/.env and run its setup step again."
+        } >&3
+        return 1
+    fi
 }

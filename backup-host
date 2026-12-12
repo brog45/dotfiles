@@ -9,7 +9,8 @@ set -euo pipefail
 # for the private key. After that, backing up needs no passphrase; the check
 # at the end, which decrypts and lists each new archive, asks for it once
 # (--no-verify skips the check). An archive replaces the last one only once it
-# is complete; the last one is kept as <item>.prev.tar.zst.age. Uses sudo for
+# is complete; the last one is kept as <item>.prev.tar.zst.age, and an
+# interrupted run deletes the one it was writing. Uses sudo for
 # the items only root can read. Immich and Kiwix are each stopped while they
 # are archived, and the digests of their images are saved with them, so that a
 # restore runs the same versions.
@@ -113,6 +114,12 @@ fi
 written=()
 zims_copied=()
 
+# The file being written, deleted if the script exits before it is complete,
+# such as on Ctrl-C.
+partial=
+# shellcheck disable=SC2016  # expanded when the script exits
+backup_on_exit '[[ -z $partial ]] || rm -f "$partial"'
+
 # Archive the item NAME, replacing its last archive once the new one is
 # complete. tar's status 1 means that a file changed while it was read, which
 # is normal for a live directory, so it only warns.
@@ -139,6 +146,7 @@ archive_item() {
     out=$(backup_archive "$name")
     tmp=$backup_dir/.$name.tar.zst.age.new
     echo "Backing up $name: ${files[*]} in $item_base${item_excludes[*]:+, without ${item_excludes[*]}}"
+    partial=$tmp
     set +e
     "${tar[@]}" -C "$item_base" --numeric-owner ${excludes[@]+"${excludes[@]}"} -cf - -- "${files[@]}" |
         zstd -q -T0 | age -R "$recipient" -o "$tmp"
@@ -156,6 +164,7 @@ archive_item() {
         mv -f "$out" "$backup_dir/$name.prev.tar.zst.age"
     fi
     mv "$tmp" "$out"
+    partial=
     written+=("$name")
     # This machine is the one backed up, so it has nothing to restore.
     backup_mark "$name" "backed up from here to $out on $(date '+%F %T')"
@@ -259,8 +268,10 @@ copy_zims() {
             continue
         fi
         echo "Copying $name to $dest"
-        cp --preserve=timestamps "$file" "$dest/.$name.new"
-        mv -f "$dest/.$name.new" "$dest/$name"
+        partial=$dest/.$name.new
+        cp --preserve=timestamps "$file" "$partial"
+        mv -f "$partial" "$dest/$name"
+        partial=
         zims_copied+=("$name")
     done
     shopt -s nullglob

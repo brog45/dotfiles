@@ -97,6 +97,15 @@ if [ "$1" = status ]; then
     fi
 fi
 EOF
+# zstd is the real one; with INTERRUPT set, it then sends the script that ran
+# it SIGTERM, as if that were interrupted.
+cat >"$work/bin/zstd" <<EOF
+#!/usr/bin/bash
+$(command -v zstd) "\$@"
+status=\$?
+[ -z "\${INTERRUPT:-}" ] || kill -TERM "\$PPID"
+exit "\$status"
+EOF
 cat >"$work/bin/curl" <<'EOF'
 #!/usr/bin/bash
 echo "curl $*" >>"$LOG"
@@ -252,6 +261,14 @@ check '--no-verify skips the check' lacks 'decrypt and list' <<<"$out"
 
 run "$repo/backup-host" nonsense
 check 'an item not in backup.txt is refused' [ "$rc" -ne 0 ]
+
+# An interrupted backup deletes the archive it was writing, and keeps the
+# last one.
+cp "$BACKUP_DIR/jeeves/todo.tar.zst.age" "$work/todo.before"
+INTERRUPT=1 run "$repo/backup-host" --no-verify todo
+check 'an interrupted backup fails' [ "$rc" -ne 0 ]
+check 'and leaves no partial archive' [ ! -e "$BACKUP_DIR/jeeves/.todo.tar.zst.age.new" ]
+check 'and keeps the last one' cmp -s "$work/todo.before" "$BACKUP_DIR/jeeves/todo.tar.zst.age"
 
 run "$repo/backup-host" --final --no-verify immich maildir
 check 'a final backup succeeds' [ "$rc" -eq 0 ]

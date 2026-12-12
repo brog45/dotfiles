@@ -147,7 +147,8 @@ restoring steps source, so the two cannot drift apart.
 
 - Writes `/mnt/backups/<host>/<item>.tar.zst.age`. Each archive is written
   next to the old one and renamed over it only once it is complete; the
-  previous one is kept as `<item>.prev.tar.zst.age`.
+  previous one is kept as `<item>.prev.tar.zst.age`. An interrupted run
+  deletes the archive it was writing, or the `.zim` copy.
 - Uses `sudo` for the root-owned items, and `tar --numeric-owner`, so the
   container users in `/srv/immich` keep their IDs.
 - Stops the Immich stack while it archives `/srv/immich`, and starts it

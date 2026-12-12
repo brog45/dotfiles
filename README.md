@@ -240,11 +240,13 @@ and adds any of these it lacks, keeping the rest:
 
 It then starts Immich with `docker compose up -d`, which recreates only the
 containers whose config changed, and waits for them to be healthy. Docker
-restarts them at every boot. The step does not update the images to newer
-versions; `setup.d/immich --update` does, which `do-updates` runs: it pulls
-newer images for the tags `compose.yaml` names, such as `v3`, so Immich stays
-within its major version. Where Immich is not set up yet, `--update` does
-nothing.
+restarts them at every boot. The Tailscale container counts as healthy only
+once its machine has logged in, so an auth key that does not work makes the
+step fail, and it says to put a working one in `.env`. The step does not
+update the images to newer versions; `setup.d/immich --update` does, which
+`do-updates` runs: it pulls newer images for the tags `compose.yaml` names,
+such as `v3`, so Immich stays within its major version. Where Immich is not
+set up yet, `--update` does nothing.
 
 ## Kiwix on jeeves
 
@@ -287,10 +289,12 @@ keys, Tailscale and Syncthing identities, Immich, Kiwix, `~/Maildir`,
 `~/src`, `~/.config`, Claude Code's `~/.claude`, and this repo's `todo.md`,
 which git ignores). Each goes to
 `/mnt/backups/<hostname>/<item>.tar.zst.age`, compressed with zstd and
-encrypted with age. The first run makes the key pair there and asks for a
-passphrase for the private key; after that, backing up needs none, and the
-check at the end, which decrypts and lists each new archive, asks for it once
-(`--no-verify` skips it). Name items to back up only those. Immich and Kiwix
+encrypted with age. A new archive replaces the last one only once it is
+complete, and an interrupted run deletes the one it was writing. The first
+run makes the key pair there and asks for a passphrase for the private key;
+after that, backing up needs none, and the check at the end, which decrypts
+and lists each new archive, asks for it once (`--no-verify` skips it). Name
+items to back up only those. Immich and Kiwix
 are each stopped while they are archived, and started again as soon as they
 are. `--final` is for the last backup before a reinstall: it also stops the
 ssh-fetch-mail timers, waiting for a fetch already running to finish, and
