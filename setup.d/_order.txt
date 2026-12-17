@@ -39,6 +39,9 @@ restore-home
 install-vscode
 install-vscode-extensions
 install-claude-cli
+# After install-claude-cli and restore-home (Claude Code's login), and after
+# install-stow, which stows the script it runs at boot.
+claude-rc-panes
 install-opa
 rustup
 zen-keepassxc

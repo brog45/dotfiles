@@ -280,6 +280,36 @@ checks it against the SHA-256 Kiwix publishes beside it. It never deletes a
 listed now return 404; the backup's copies (see below) are what restore those
 files.
 
+## Claude Code Remote Control on jeeves
+
+The `claude-rc-panes` setup step starts Claude Code's Remote Control
+(`claude rc`) at boot in each directory that `claude-rc-dirs.txt` lists (in
+a host's profiles or `hosts/<hostname>/`; only jeeves has one), so they can
+be driven from claude.ai/code or the Claude app. It enables a systemd user
+service that runs `claude-rc-panes --boot`, which, once the network is up
+(`claude rc` exits at once without it), opens the byobu session `claude-rc`
+with a pane per directory, in the list's order, and types `claude rc` into
+each pane's shell. Lingering (see above) lets it run with nobody logged in,
+and `byobu` attaches to it.
+
+To work in another directory for a while, without it starting again after a
+reboot, run `claude-rc-pane-add DIR` (stowed in `~/.local/bin`, like
+`claude-rc-panes`), which adds a pane for it to the session; with
+`--restart`, it restarts the Remote Control running in a directory's pane.
+Close a pane to stop its Remote Control for good. `claude-rc-panes` runs
+`claude-rc-pane-add` on the listed directories and those of the session's
+panes.
+
+Run `claude-rc-panes` to start Remote Control again wherever it has stopped:
+in its pane, whether listed or added, or, for a listed directory whose pane
+was closed, in a new one. It leaves alone the ones running, a pane busy with
+something else, and a directory whose Remote Control runs outside the
+session. When one stops, its pane goes back to the shell, with the error on
+screen, so after logging in again with `claude auth login`, run
+`claude-rc-panes`. `claude-rc-panes --restart` restarts the running ones too,
+for instance to pick up a Claude Code update; it ends the sessions they are
+running.
+
 ## Backing up and restoring a host
 
 `./backup-host` backs up what `setup` cannot rebuild on a host, so that a new
@@ -378,6 +408,16 @@ picking the newest 3.x release, downloading only the files missing, checking
 their SHA-256, never deleting a `.zim` file, rerunning, `--update`, and doing
 nothing on other hosts. It needs no root, Docker or network, and takes under a
 second.
+
+`tests/claude-rc-panes-test` checks `claude-rc-panes`, `claude-rc-pane-add`
+and the `claude-rc-panes` setup step in a throwaway copy of the repo, with a
+real byobu server on a throwaway socket and a fake `claude` and `systemctl`: a
+pane per directory, rerunning, starting again one that stopped or whose pane
+was closed, `--restart`, leaving alone a busy pane, one started with
+`exec claude rc` and one running outside the session, a missing directory, one
+that fails at start, as when logged out, and adding a pane for another
+directory (and restarting it), which `claude-rc-panes` starts again but does
+not make again once closed. It needs byobu and tmux, and takes about 20 seconds.
 
 `tests/syncthing-test` checks the `syncthing` setup script with two throwaway
 Syncthing instances, one standing in for jeeves behind a fake `ssh`: pairing

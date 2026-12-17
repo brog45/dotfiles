@@ -1,0 +1,7 @@
+# Directories where claude-rc-panes runs Claude Code's Remote Control
+# (`claude rc`), at boot and when rerun, each in a pane of the byobu session
+# claude-rc, in this order. A leading ~ means your home directory. For one you
+# want only until the next reboot, run claude-rc-pane-add DIR instead.
+~/dotfiles
+~/Documents/Career
+~/Documents/My Hours

@@ -1,0 +1,75 @@
+#!/usr/bin/bash
+
+set -euo pipefail
+
+# Run Claude Code's Remote Control (`claude rc`) in each directory listed in
+# claude-rc-dirs.txt (at the repo root, in this host's profiles or in
+# hosts/<host>/), and in each one claude-rc-pane-add opened a pane for, each in
+# its own pane of the byobu session claude-rc, so that you can drive them from
+# claude.ai/code or the Claude app. The claude-rc-panes setup step runs this
+# at boot, through a systemd user service; then there are no panes yet, so only
+# the listed ones start. claude-rc-pane-add, which this runs, has the details.
+#
+#   claude-rc-panes            start Remote Control wherever it is not
+#                              running: in its pane if that is back at the
+#                              shell prompt, or, for a listed directory, in a
+#                              new pane
+#   claude-rc-panes --restart  also restart the ones running in their panes,
+#                              e.g. after `claude auth login`, or to pick up a
+#                              Claude Code update
+#   claude-rc-panes --boot     first wait up to 2 minutes for the network:
+#                              without it, `claude rc` gives up at once
+
+boot=false
+options=()
+for arg in "$@"; do
+    case $arg in
+        --restart) options+=(--restart) ;;
+        --boot) boot=true ;;
+        *)
+            echo "Usage: $0 [--restart] [--boot]" >&2
+            exit 2
+            ;;
+    esac
+done
+
+# This is in a stow/.local/bin/ tree, so look up from it for the repo root.
+bin=$(dirname "$(readlink -f "$0")")
+repo_root=$bin
+while [ ! -f "$repo_root/lib/host-lists" ]; do
+    if [ "$repo_root" = / ]; then
+        echo "$0 is not in the dotfiles repo" >&2
+        exit 1
+    fi
+    repo_root=$(dirname "$repo_root")
+done
+# shellcheck source=lib/host-lists
+. "$repo_root/lib/host-lists"
+
+if $boot; then
+    for ((i = 0; i < 120; i++)); do
+        systemctl is-active --quiet network-online.target && break
+        sleep 1
+    done
+    if [ "$i" -eq 120 ]; then
+        echo "The network is not up after 2 minutes; starting anyway" >&2
+    fi
+fi
+
+dirs=()
+while IFS= read -r dir; do
+    dirs+=("${dir/#\~/$HOME}")
+done < <(read_lists claude-rc-dirs.txt)
+# The directories of the session's panes, in pane order, listed or added.
+while IFS= read -r dir; do
+    if [ -n "$dir" ]; then
+        dirs+=("$dir")
+    fi
+done < <(byobu-tmux list-panes -s -t =claude-rc -F '#{@claude_rc_dir}' 2>/dev/null)
+
+if [ ${#dirs[@]} -eq 0 ]; then
+    echo "No claude-rc-dirs.txt for $host, and no claude-rc panes; nothing to start"
+    exit 0
+fi
+# By its path, since the boot service's PATH lacks ~/.local/bin.
+exec "$bin/claude-rc-pane-add" ${options[@]+"${options[@]}"} -- "${dirs[@]}"

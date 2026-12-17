@@ -1,0 +1,63 @@
+#!/usr/bin/bash
+
+set -euo pipefail
+
+# On a host with a claude-rc-dirs.txt (jeeves), start Claude Code's Remote
+# Control in each directory it lists at boot, each in a pane of the byobu
+# session claude-rc: install and enable a systemd user service that runs
+# claude-rc-panes (stowed by install-stow), and start it. Lingering (the linger
+# step) lets it run with nobody logged in. claude-rc-panes starts Remote
+# Control only where it is not running yet, so starting the service is safe
+# while some run already. A service that is running is not restarted, which
+# would stop them.
+
+repo_root=$(dirname "$(dirname "$(readlink -f "$0")")")
+# shellcheck source=lib/host-lists
+. "$repo_root/lib/host-lists"
+
+if [ -z "$(read_lists claude-rc-dirs.txt)" ]; then
+    echo "No claude-rc-dirs.txt for $host; skipping"
+    exit 0
+fi
+
+script=$HOME/.local/bin/claude-rc-panes
+if [ ! -x "$script" ]; then
+    echo "No $script; run the install-stow setup step first" >&2
+    exit 1
+fi
+
+unit=claude-rc-panes.service
+unit_file=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$unit
+# Only the panes it starts keep running after claude-rc-panes exits, so the
+# service stays active (RemainAfterExit), and its failure (a missing directory,
+# say, which it reports) is ignored (the -), since stopping the service would
+# stop them.
+wanted="[Unit]
+Description=Claude Code Remote Control in the byobu session claude-rc
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=-%h/.local/bin/claude-rc-panes --boot
+
+[Install]
+WantedBy=default.target"
+
+if [ "$(cat "$unit_file" 2>/dev/null)" != "$wanted" ]; then
+    echo "Installing $unit_file"
+    mkdir -p "$(dirname "$unit_file")"
+    printf '%s\n' "$wanted" >"$unit_file"
+    systemctl --user daemon-reload
+fi
+
+if ! systemctl --user is-enabled --quiet "$unit"; then
+    echo "Enabling $unit, to start Remote Control at boot"
+    systemctl --user enable "$unit"
+fi
+
+if systemctl --user is-active --quiet "$unit"; then
+    echo "$unit is running; claude-rc-panes starts any that have stopped"
+else
+    echo "Starting $unit"
+    systemctl --user start "$unit"
+fi

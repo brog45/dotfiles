@@ -1,0 +1,152 @@
+#!/usr/bin/bash
+
+set -euo pipefail
+
+# Run Claude Code's Remote Control (`claude rc`) in each directory given, in
+# its own pane of the byobu session claude-rc, for as long as you want to work
+# there. Unlike the directories in claude-rc-dirs.txt, these do not start
+# again after a reboot, but until then claude-rc-panes, which runs this for
+# the listed ones and every pane, starts them again too.
+#
+#   claude-rc-pane-add DIR...            start Remote Control in each DIR: in
+#                                        a new pane, or in its pane if that is
+#                                        back at the shell prompt
+#   claude-rc-pane-add --restart DIR...  also restart it where it runs in its
+#                                        pane, e.g. after `claude auth login`
+#
+# Each pane is tagged with its directory (the pane option @claude_rc_dir), runs
+# your shell, and has the command typed into it, so when Remote Control stops,
+# its last words stay on screen and Up, Enter starts it again. Closing the pane
+# stops it for good. A directory whose Remote Control runs outside its pane
+# (such as one you started by hand) is left alone, and so is a pane busy with
+# something else.
+
+usage() {
+    echo "Usage: $0 [--restart] DIR..." >&2
+    exit 2
+}
+
+session=claude-rc
+restart=false
+while [ $# -gt 0 ]; do
+    case $1 in
+        --restart) restart=true ;;
+        --)
+            shift
+            break
+            ;;
+        -*) usage ;;
+        *) break ;;
+    esac
+    shift
+done
+[ $# -gt 0 ] || usage
+
+# byobu-tmux, unlike tmux, gives a server it starts byobu's config, so
+# `byobu` attaches to the session as if you had made it there.
+bt() {
+    byobu-tmux "$@"
+}
+
+# Whether the NUL-separated argument list on stdin, as in /proc/PID/cmdline,
+# is `claude rc` or `claude remote-control`. claude is the first argument, or
+# the second when an interpreter runs it.
+is_rc() {
+    local args i
+    mapfile -d '' args
+    for i in 0 1; do
+        if [ "${args[i]-}" ] && [ "${args[i]##*/}" = claude ]; then
+            case ${args[i + 1]-} in
+                rc | remote-control) return 0 ;;
+            esac
+        fi
+    done
+    return 1
+}
+
+# Every Remote Control of yours that is running, by the directory it runs in.
+declare -A running=()
+for proc in /proc/[0-9]*; do
+    [ -O "$proc" ] || continue
+    is_rc 2>/dev/null <"$proc/cmdline" || continue
+    cwd=$(readlink "$proc/cwd" 2>/dev/null) || continue
+    running[$cwd]=${proc#/proc/}
+done
+
+# The session's panes, by the directory each was made for, and the window
+# they are in.
+declare -A pane_of=()
+window=
+if bt has-session -t "=$session" 2>/dev/null; then
+    while IFS=$'\t' read -r id pid win dir; do
+        if [ -n "$dir" ]; then
+            pane_of[$dir]="$id $pid"
+            window=$win
+        fi
+    done < <(bt list-panes -s -t "=$session" -F $'#{pane_id}\t#{pane_pid}\t#{window_id}\t#{@claude_rc_dir}')
+fi
+
+# Type the command into a pane's shell, as you would. Like `exec claude rc`
+# would, reset clears what a stopped Remote Control left on screen, but the
+# shell stays when it exits.
+type_rc() {
+    bt send-keys -t "$1" -l 'reset && pwd && date && claude rc'
+    bt send-keys -t "$1" Enter
+}
+
+status=0
+declare -A seen=()
+for dir in "$@"; do
+    shown=${dir/#"$HOME"/\~}
+    # /proc gives each process's directory with symlinks resolved.
+    if ! real=$(cd -- "$dir" 2>/dev/null && pwd -P); then
+        echo "$shown: no such directory; skipping" >&2
+        status=1
+        continue
+    fi
+    # Named twice, as claude-rc-panes does a listed directory with a pane: the
+    # first time did it.
+    [ -z "${seen[$real]-}" ] || continue
+    seen[$real]=1
+
+    if [ -n "${pane_of[$real]-}" ]; then
+        read -r id pid <<<"${pane_of[$real]}"
+        # The process group in the pane's foreground: the shell's own when it
+        # is at its prompt, or claude's after `exec claude rc`.
+        fg=$(ps -o tpgid= -p "$pid" | tr -d ' ') || fg=
+        if [ -n "$fg" ] && is_rc 2>/dev/null <"/proc/$fg/cmdline"; then
+            if $restart; then
+                bt respawn-pane -k -t "$id" -c "$real"
+                type_rc "$id"
+                echo "$shown: restarted"
+            else
+                echo "$shown: already running"
+            fi
+        elif [ -n "${running[$real]-}" ]; then
+            echo "$shown: already running outside its pane (pid ${running[$real]}); leaving it"
+        elif [ "$fg" = "$pid" ]; then
+            bt respawn-pane -k -t "$id" -c "$real"
+            type_rc "$id"
+            echo "$shown: started again in its pane"
+        else
+            echo "$shown: its pane is busy with something else; leaving it" >&2
+            status=1
+        fi
+    elif [ -n "${running[$real]-}" ]; then
+        echo "$shown: already running outside the $session session (pid ${running[$real]}); leaving it"
+    else
+        if [ -z "$window" ] && ! bt has-session -t "=$session" 2>/dev/null; then
+            id=$(bt new-session -d -s "$session" -c "$real" -P -F '#{pane_id}')
+        else
+            # Split the window's last pane, so the panes stay in order.
+            last=$(bt list-panes -t "${window:-=$session:}" -F '#{pane_id}' | tail -n 1)
+            id=$(bt split-window -d -t "$last" -c "$real" -P -F '#{pane_id}')
+            bt select-layout -t "$id" tiled
+        fi
+        window=$(bt display-message -p -t "$id" '#{window_id}')
+        bt set-option -p -t "$id" @claude_rc_dir "$real"
+        type_rc "$id"
+        echo "$shown: started in a new pane"
+    fi
+done
+exit "$status"
