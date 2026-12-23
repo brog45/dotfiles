@@ -94,6 +94,23 @@ run
 check 'deleted file run succeeds' [ "$rc" -eq 0 ]
 check 'link to the deleted file is removed' [ ! -L "$HOME/bin/desk" ]
 
+# GNOME's terminal lists are left alone until the repo has one to stow.
+echo gnome > "$HOME/.config/xdg-terminals.list"
+echo gnome > "$HOME/.config/gnome-xdg-terminals.list"
+run
+check 'terminal lists are kept with none to stow' \
+    [ -f "$HOME/.config/xdg-terminals.list" -a -f "$HOME/.config/gnome-xdg-terminals.list" ]
+mkdir -p "$dotfiles/profiles/desktop/stow/.config"
+echo ours > "$dotfiles/profiles/desktop/stow/.config/xdg-terminals.list"
+run
+check 'replacing terminal lists succeeds' [ "$rc" -eq 0 ]
+check 'terminal list links to the profile' \
+    links_to .config/xdg-terminals.list profiles/desktop/stow/.config/xdg-terminals.list
+check 'gnome terminal list is deleted' [ ! -e "$HOME/.config/gnome-xdg-terminals.list" ]
+run
+check 'rerun keeps the terminal list link' \
+    links_to .config/xdg-terminals.list profiles/desktop/stow/.config/xdg-terminals.list
+
 # A broken link that points outside the repo is not ours to remove.
 echo vimrc > "$dotfiles/stow/.vimrc"
 ln -s /nonexistent/vimrc "$HOME/.vimrc"

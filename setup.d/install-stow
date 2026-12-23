@@ -29,6 +29,14 @@ repo_name=$(basename "$repo_root")
 find ~ -xdev -xtype l \( -lname "$repo_name/*" -o -lname "*/$repo_name/*" \) \
     -delete -print || true
 
+# Where we stow xdg-terminals.list, delete the lists GNOME leaves in ~/.config:
+# stow will not replace a regular file, and xdg-terminal-exec prefers the
+# gnome- one to ours.
+for dir in "${list_dirs[@]}"; do
+    [ -f "$dir/stow/.config/xdg-terminals.list" ] || continue
+    rm -f ~/.config/{gnome-,}xdg-terminals.list
+done
+
 for dir in "${list_dirs[@]}"; do
     [ -d "$dir/stow" ] || continue
     # --no-folding creates the subdirectories, so stow only links the files

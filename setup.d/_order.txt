@@ -48,6 +48,7 @@ update-alternatives
 keyboard-shortcuts
 tray-icons
 window-buttons
+gnome-terminal-prompt
 user-avatar
 lock-root
 difftastic

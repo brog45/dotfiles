@@ -1,0 +1,32 @@
+#!/usr/bin/bash
+
+set -euo pipefail
+
+# Stop GNOME Terminal from asking to be the default terminal. Accepting would
+# put it ahead of Alacritty in ~/.config/xdg-terminals.list.
+
+schema=org.gnome.Terminal.Legacy.Settings
+
+# Leave the prompt alone on a host that does not get our list from install-stow.
+if ! grep -qxF Alacritty.desktop ~/.config/xdg-terminals.list 2>/dev/null; then
+    echo "Alacritty is not the default terminal here; skipping"
+    exit 0
+fi
+
+if ! command -v gsettings >/dev/null || ! gsettings list-keys $schema >/dev/null 2>&1; then
+    echo "GNOME Terminal is not installed; skipping"
+    exit 0
+fi
+
+# gsettings needs the session bus, or it silently writes to a throwaway
+# in-memory backend. `su -` (used by setup) may not pass the address on.
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+    bus=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/bus
+    if [ ! -S "$bus" ]; then
+        echo "No session bus; log in to GNOME and rerun $0" >&2
+        exit 1
+    fi
+    export DBUS_SESSION_BUS_ADDRESS=unix:path=$bus
+fi
+
+gsettings set $schema always-check-default-terminal false
