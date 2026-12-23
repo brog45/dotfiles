@@ -1,4 +1,11 @@
+age
 diffpdf
 distro-info
+gimagereader
+kid3-qt
+libglib2.0-dev-bin
 rsyslog
+sdcv
 starship
+tesseract-ocr
+yq
